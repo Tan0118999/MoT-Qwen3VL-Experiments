@@ -1,7 +1,95 @@
-# Mixture-of-Transformers (MoT)
-[![License](https://img.shields.io/badge/License-BSD_3--Clause-green.svg)](https://github.com/facebookresearch/Mixture-of-Transformers/blob/main/LICENSE)
-[![Arxiv](https://img.shields.io/badge/arXiv-2411.04996-B21A1B)](https://arxiv.org/abs/2411.04996)
-[![Tweet](https://img.shields.io/twitter/url/http/shields.io.svg?style=social)](https://x.com/liang_weixin/status/1854982365317415222)
+# MoT-Qwen3VL-Experiments
+
+> **Mixture-of-Transformers (MoT) 多模态微调实验管线 — 基于 Qwen3-VL-2B**
+
+[![License](https://img.shields.io/badge/License-BSD_3--Clause-green.svg)](LICENSE)
+[![Python](https://img.shields.io/badge/Python-3.13-blue.svg)](https://python.org)
+
+---
+
+## 项目概述
+
+本项目基于 Meta 的 [Mixture-of-Transformers (MoT)](https://arxiv.org/abs/2411.04996) 论文，将**模态感知稀疏**（modality-aware sparsity）架构适配到 **Qwen3-VL-2B** 多模态模型上，并与 **MoE（Mixture-of-Experts）** 和 **Dense Transformer** 基线进行系统对比。
+
+### 核心思想
+
+MoT 在 Transformer 每一层中为不同模态（文本、图像、音频、3D）分配独立的 FFN 和 Attention 参数，通过**确定性模态路由**（而非 MoE 的可学习路由）实现专家特长化。跨模态交互仅通过全局自注意力实现。
+
+## 实验矩阵
+
+| 实验 | 数据集 | 模态 | Steps | MoT | MoE | Dense |
+|---|---|---|---|---|---|---|
+| ChartQA 热身 | 合成（50 张） | 2 (text/image) | ~10 | ✅ 7.96→1.05 | ✅ 14.6→6.46 | ✅ 3.52→1.44 |
+| ChartQA | 合成（500 张） | 2 | ~100 | ✅ 7.96→1.05 | ✅ 11.78→1.68 | ✅ 3.41→0.00* |
+| 合成 4 模态 | 合成（500 组） | 4 (text+img+audio+3D) | 500 | ✅ 11.05→0.34 | ❌ OOM | ✅ 0.69→0.021 |
+| Vividha-4 | 真实（500 组） | 4 (text+img+audio+3D) | 500 | ⚠️ NaN | ❌ OOM | ✅ 0.78→0.024 |
+
+> 详见 [`COMPARISON_REPORT.md`](COMPARISON_REPORT.md)
+
+## 文件结构
+
+```
+├── train_qwen3vl_mot.py          # MoT adapter for Qwen3-VL (2-modality, full Attn+FFN)
+├── train_qwen2_mot.py            # MoT adapter for Qwen2
+├── vividha_baseline/             # Vividha-4 统一实验管线
+│   ├── train_vividha.py          #   统一训练脚本 (MoT/MoE/Dense, 4-modality)
+│   ├── vividha_loader.py         #   数据加载器 (Vividha真实数据 / 合成数据)
+│   └── preprocess_vividha.py     #   Vividha-4 预处理 (需 HF token)
+├── moe_baseline/                 # MoE 基线 (learnable router + load balancing)
+├── dense_baseline/               # Dense 基线 (标准 LoRA 微调)
+├── src/                          # 原始 MoT 论文参考实现
+└── COMPARISON_REPORT.md          # 完整实验对比报告
+```
+
+## 快速开始
+
+### 环境
+
+```bash
+pip install torch transformers datasets peft librosa soundfile trimesh pillow
+```
+
+### 2 模态 MoT 训练（ChartQA）
+
+```bash
+python train_qwen3vl_mot.py \
+  --num_epochs 1 --batch_size 1 --gradient_accumulation_steps 4 \
+  --max_train_samples 500 --learning_rate 2e-4 --seed 42
+```
+
+### 4 模态 Vividha 实验
+
+```bash
+# 1. 下载预处理 Vividha-4（需 HF token）
+huggingface-cli login --token <your_token>
+python vividha_baseline/preprocess_vividha.py
+
+# 2. 运行对比实验
+cd vividha_baseline
+python train_vividha.py --method dense --max_train_samples 500 --num_epochs 4 --seed 42
+python train_vividha.py --method mot   --max_train_samples 500 --num_epochs 4 --seed 42
+```
+
+### 数据集
+
+| 数据集 | 模态数 | 来源 | 状态 |
+|---|---|---|---|
+| ChartQA | 2 (text+image) | HF: `HuggingFaceM4/ChartQA` | ✅ 可直接加载 |
+| Vividha-4 | 4 (text+image+audio+3D) | HF: `VINAY-UMRETHE/Vividha-4` | 🔒 需 token |
+| 合成 4 模态 | 4 | 本地生成 | ✅ 内建 |
+
+## 主要结论
+
+1. **Dense 在短步数内收敛最快**（500 步 loss 0.02），因所有 token 共享参数
+2. **MoT 确定性路由在小样本下优于 MoE**（起步 loss 低 32%），无需等待路由器收敛
+3. **MoT 的 FLOPs 优势需更长训练体现** — 论文结论在数万步后以 55% FLOPs 达到同等质量
+4. **MoE 在 12GB VRAM 上不可行** — 2+ experts 导致 OOM
+
+---
+
+## 原论文 MoT 实现教程
+
+> 以下是 Meta 原版 Mixture-of-Transformers 的 step-by-step 实现指南。
 
 💬 This playbook presents a step-by-step tutorial on how to implement the **Mixture-of-Transformer (MoT)** architecture on top of your own transformer model to enable native multimodal generation. It also contains a basic implementation.
 > **Mixture-of-Transformers: A Sparse and Scalable Architecture for Multi-Modal Foundation Models**. TMLR (March 2025).\
